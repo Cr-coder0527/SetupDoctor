@@ -72,13 +72,14 @@ For npm/Yarn/Bun-style `package.json` declarations, simple single-segment globs 
 
 Starting at each project's `requirements.txt`, SetupDoctor follows simple local
 `-r` / `--requirement` and `-c` / `--constraint` paths (including long-option
-`=path` syntax). Each path is relative to the file containing it. Nested
-missing files and circular includes produce errors with file-and-line evidence;
-shared files are scanned once. Workspace mode permits references within the
-selected workspace root.
+`=path` syntax). Simple single- or double-quoted filenames may contain literal
+spaces, for example `-r "dev requirements.txt"`. Each path is relative to the
+file containing it. Nested missing files and circular includes produce errors
+with file-and-line evidence; shared files are scanned once. Workspace mode
+permits references within the selected workspace root.
 
 Traversal is limited to 100 files, 10 nested levels and the existing 512 KiB
-file limit per file. URLs, quoted/complex paths and symlinked targets are not
+file limit per file. URLs, complex paths and symlinked targets are not
 read; the report identifies these as unverified instead of exposing include
 contents or trying to download them. Absolute paths and paths outside the
 selected checkout are unsupported.

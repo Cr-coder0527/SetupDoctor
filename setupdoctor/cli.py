@@ -209,7 +209,8 @@ class Scan:
         # Parse only simple local paths; never resolve URL includes or shell syntax.
         include = re.compile(
             r'^\s*(?:-(?:r|c)\s*|--(?:requirement|constraint)(?:\s+|=))'
-            r'([-A-Za-z0-9_./]+)(?:\s+#.*)?\s*$'
+            r'([-A-Za-z0-9_./]+|"[-A-Za-z0-9_./ ]+"|'
+            r"'[-A-Za-z0-9_./ ]+')(?:\s+#.*)?\s*$"
         )
         prefix = re.compile(r'^\s*(?:-[rc](?:\S|\s|$)|--(?:requirement|constraint)(?:\s|=|$))')
 
@@ -246,10 +247,11 @@ class Scan:
                                       'Include syntax is not a supported simple local path.',
                                       evidence, 'Inspect this include manually; URLs and complex paths are never followed.')
                         continue
-                    # Absolute paths are not portable even when pointing inside the checkout.
-                    raw = Path(match.group(1))
+                    # Strip matching quotes only; no shell parsing or expansion.
+                    raw = Path(match.group(1).strip("'\""))
                     ref = path.parent / raw
                     try:
+                        # Absolute paths are not portable even inside the checkout.
                         if raw.is_absolute():
                             raise OSError
                         # Check the lexical path before resolving away any symlink.
