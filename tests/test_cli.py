@@ -230,6 +230,93 @@ class TestSetupDoctor(unittest.TestCase):
         findings = [f for f in self.scan()['findings'] if f['code'] == 'requirements-include']
         self.assertEqual([f['evidence'] for f in findings], ['deps/main.txt:2'])
 
+    def test_requirements_quoted_local_paths(self):
+        self.write('requirements.txt', (
+            '-r "dev requirements.txt"\n'
+            "-c'shared constraints.txt'\n"
+            "--requirement='single quoted.txt' # comment\n"
+            '--constraint "double quoted.txt"\n'
+            '-r ordinary.txt\n'
+        ))
+        for name in ('dev requirements.txt', 'shared constraints.txt',
+                     'single quoted.txt', 'double quoted.txt', 'ordinary.txt'):
+            self.write(name, 'example-package==1.0\n')
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            findings = self.scan()['findings']
+        self.assertEqual([f for f in findings if f['code'].startswith('requirements-')], [])
+
+    def test_requirements_quoted_nested_and_missing_paths(self):
+        self.write('requirements.txt', '-r "nested dir/main file.txt"\n-r "missing file.txt"\n')
+        self.write('nested dir/main file.txt',
+                   "--constraint='pinned deps.txt'\n-r 'absent deps.txt'\n")
+        self.write('nested dir/pinned deps.txt', 'example-package\n')
+        findings = [f for f in self.scan()['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include', 'nested dir/main file.txt:2'),
+            ('requirements-include', 'requirements.txt:2'),
+        ])
+
+    def test_requirements_quoted_unsupported_syntax(self):
+        lines = (
+            '-r "https://example.invalid/SECRET_URL_MARKER"',
+            '-r "$HOME/SECRET_ENV_MARKER.txt"',
+            "-r '${SECRET_ENV_MARKER}.txt'",
+            '-r "$(echo SECRET_COMMAND_MARKER)"',
+            '-r "file;SECRET_COMMAND_MARKER.txt"',
+            '-r "file*.txt"',
+            '-r "bad\'quote.txt"',
+            '-r "unmatched.txt',
+            "-r 'unmatched.txt\"",
+            '-r "quoted.txt" extra.txt',
+            '-r ""',
+            '-r unquoted path.txt',
+        )
+        self.write('requirements.txt', '\n'.join(lines))
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            report = self.scan()
+        findings = [f for f in report['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include-unverified', f'requirements.txt:{n}')
+            for n in range(1, len(lines) + 1)
+        ])
+        self.assertNotIn('SECRET_', json.dumps(report))
+
+    def test_requirements_quoted_external_and_symlinks_not_read(self):
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside) / 'private file.txt'
+            external.write_text('-r PRIVATE_MARKER.txt\n')
+            (self.root / 'linked file.txt').symlink_to(external)
+            (self.root / 'linked dir').symlink_to(external.parent, target_is_directory=True)
+            self.write('requirements.txt',
+                       f'-r "{external}"\n-c "../outside file.txt"\n'
+                       "-r 'linked file.txt'\n-r 'linked dir/private file.txt'\n")
+            report = self.scan()
+        findings = [f for f in report['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include', 'requirements.txt:1'),
+            ('requirements-include', 'requirements.txt:2'),
+            ('requirements-include-unverified', 'requirements.txt:3'),
+            ('requirements-include-unverified', 'requirements.txt:4'),
+        ])
+        data = json.dumps(report)
+        self.assertNotIn(str(external), data)
+        self.assertNotIn('PRIVATE_MARKER', data)
+
+    def test_requirements_quoted_cycle_and_bounds(self):
+        self.write('requirements.txt', '-r "first file.txt"\n')
+        self.write('first file.txt', '-r "second file.txt"\n')
+        self.write('second file.txt', "-r 'first file.txt'\n")
+        findings = [f for f in self.scan()['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include-cycle', 'second file.txt:1')
+        ])
+        for bound in ('MAX_REQUIREMENTS_DEPTH', 'MAX_REQUIREMENTS_FILES'):
+            with self.subTest(bound=bound), patch('setupdoctor.cli.'+bound, 1):
+                codes = self.codes(self.scan())
+                self.assertIn('requirements-scan-limit', codes)
+                self.assertNotIn('requirements-include-cycle', codes)
+                self.assertNotIn('requirements-include-unverified', codes)
+
     def test_requirements_cycle_and_shared_file(self):
         self.write('requirements.txt', '-r a.txt\n-r b.txt\n')
         self.write('a.txt', '-r common.txt\n-r b.txt\n')
