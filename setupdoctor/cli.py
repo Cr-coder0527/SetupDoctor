@@ -1,5 +1,6 @@
 """SetupDoctor CLI: inspect configuration without executing project code."""
 import argparse
+import configparser
 from dataclasses import asdict, dataclass
 import json
 import os
@@ -205,21 +206,12 @@ class Scan:
                 project = {}
             requirement = project.get('requires-python')
             if isinstance(requirement, str):
-                result = compare_python(requirement)
-                if result is False:
-                    self.emit('error', 'python-version', 'Current SetupDoctor Python does not satisfy a supported version constraint.',
-                              'pyproject.toml:project.requires-python',
-                              'Inspect requires-python and activate a compatible Python interpreter; rerun SetupDoctor there.')
-                elif result is True:
-                    self.emit('info', 'python-version', 'Current SetupDoctor Python satisfies the supported version constraints.',
-                              'pyproject.toml:project.requires-python', 'Use this interpreter for local setup.')
-                else:
-                    self.emit('warning', 'python-version-unknown', 'Complex Python version requirement was not evaluated.',
-                              'pyproject.toml:project.requires-python',
-                              'Compare python --version with the declared requirement manually.')
+                self.python_requirement(requirement, 'pyproject.toml:project.requires-python', 'requires-python')
             if isinstance(project.get('scripts'), dict) and project['scripts']:
                 self.emit('info', 'python-entrypoint', 'Project declares console entry points.', 'pyproject.toml:project.scripts',
                           'Read the declared entry points before invoking them.')
+        if 'setup.cfg' in files:
+            self.setup_cfg_requirement()
         pins = [name for name in PY_PINS if self.exists(name)]
         if len(pins) > 1:
             self.emit('warning', 'python-lock-conflict', 'Multiple Python lockfile formats exist.', ', '.join(pins),
@@ -238,6 +230,36 @@ class Scan:
                 self.emit('info', 'pipenv-lock-present', 'Pipenv lockfile is present; lock contents were not parsed.',
                           'Pipfile.lock', 'Use the lockfile according to the repository instructions.')
         return True
+
+    def python_requirement(self, requirement, evidence, field):
+        """Compare the running interpreter with a declared version requirement."""
+        result = compare_python(requirement)
+        if result is False:
+            self.emit('error', 'python-version', 'Current SetupDoctor Python does not satisfy a supported version constraint.',
+                      evidence, f'Inspect {field} and activate a compatible Python interpreter; rerun SetupDoctor there.')
+        elif result is True:
+            self.emit('info', 'python-version', 'Current SetupDoctor Python satisfies the supported version constraints.',
+                      evidence, 'Use this interpreter for local setup.')
+        else:
+            self.emit('warning', 'python-version-unknown', 'Complex Python version requirement was not evaluated.',
+                      evidence, 'Compare python --version with the declared requirement manually.')
+
+    def setup_cfg_requirement(self):
+        """Read the static [options] python_requires of a legacy setup.cfg: no interpolation, no setup.py."""
+        text = self.read('setup.cfg')
+        if text is None:
+            return
+        parser = configparser.ConfigParser(interpolation=None)
+        try:
+            parser.read_string(text)
+        except configparser.Error:
+            # Deliberately do not show exceptions that could quote sensitive values.
+            self.emit('error', 'manifest-invalid', 'Manifest is malformed or not an object.', 'setup.cfg',
+                      'Validate its syntax before attempting setup.')
+            return
+        requirement = parser.get('options', 'python_requires', fallback=None)
+        if requirement and requirement.strip():
+            self.python_requirement(requirement, 'setup.cfg:options.python_requires', 'python_requires')
 
     def requirements_includes(self):
         """Follow bounded, simple local pip requirement/constraint includes."""

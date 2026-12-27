@@ -70,6 +70,46 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertTrue(any(f['code']=='python-version' and f['severity']=='error' for f in report['findings']))
         self.assertIsNone(compare_python('~=3.11'))
 
+    def test_setup_cfg_python_requires(self):
+        for value, code, severity in (('>=99', 'python-version', 'error'), ('>=3.11, <4', 'python-version', 'info'),
+                                      ('~=3.11', 'python-version-unknown', 'warning')):
+            with self.subTest(value=value):
+                self.write('setup.cfg', f'[metadata]\nname = demo\n\n[options]\npython_requires = {value}\n')
+                found = [f for f in self.scan()['findings'] if f['code'] in ('python-version', 'python-version-unknown')]
+                self.assertEqual([(f['code'], f['severity'], f['evidence']) for f in found],
+                                 [(code, severity, 'setup.cfg:options.python_requires')])
+
+    def test_setup_cfg_python_requires_next_to_pyproject(self):
+        self.write('pyproject.toml', '[project]\nrequires-python = ">=3.11"\n')
+        self.write('setup.cfg', '[options]\npython_requires = >=99\n')
+        found = [f for f in self.scan()['findings'] if f['code'] == 'python-version']
+        self.assertEqual(sorted((f['severity'], f['evidence']) for f in found),
+                         [('error', 'setup.cfg:options.python_requires'), ('info', 'pyproject.toml:project.requires-python')])
+
+    def test_setup_cfg_without_python_requires(self):
+        for text in ('[metadata]\nname = demo\n', '[options]\npackages = find:\n', '[options]\npython_requires =\n'):
+            with self.subTest(text=text):
+                self.write('setup.cfg', text)
+                codes = self.codes(self.scan())
+                self.assertNotIn('python-version', codes)
+                self.assertNotIn('python-version-unknown', codes)
+
+    def test_setup_cfg_python_requires_is_read_statically(self):
+        self.write('setup.cfg', '[options]\npython_requires = >=99 %s %(token)s\n')
+        self.write('setup.py', 'from pathlib import Path; Path("DO_NOT_CREATE").touch()')
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            report = self.scan()
+        self.assertFalse((self.root / 'DO_NOT_CREATE').exists())
+        unknown = [f for f in report['findings'] if f['code'] == 'python-version-unknown']
+        self.assertEqual([f['evidence'] for f in unknown], ['setup.cfg:options.python_requires'])
+
+    def test_malformed_setup_cfg_does_not_echo_content(self):
+        self.write('setup.cfg', '[options]\npython_requires = >=99\npython_requires = >=98\nDO_NOT_ECHO = 1\n')
+        report = self.scan()
+        self.assertIn('manifest-invalid', self.codes(report))
+        self.assertNotIn('DO_NOT_ECHO', json.dumps(report))
+        self.assertNotIn('python-version', self.codes(report))
+
     def test_environment_names_never_values(self):
         self.write('.env.example', 'SD_MISSING_TOKEN=example_secret_literal\nSD_DEFINED_TOKEN=dummy1\n')
         self.write('.env', 'SD_DEFINED_TOKEN=definitely-not-a-real-secret\n')
