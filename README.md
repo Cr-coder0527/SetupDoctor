@@ -1,5 +1,7 @@
 # SetupDoctor
 
+[![SetupDoctor tests](https://github.com/DoneitP1/SetupDoctor/actions/workflows/ci.yml/badge.svg)](https://github.com/DoneitP1/SetupDoctor/actions/workflows/ci.yml)
+
 **Find common setup blockers before you run someone else's code.**
 
 A dependency-free, local-first preflight CLI for Python, Node.js and monorepo checkouts. Diagnose missing tools, incompatible Python versions, package-manager/lockfile mismatches, missing requirements files and undocumented environment variables — without installing anything or executing the project.
