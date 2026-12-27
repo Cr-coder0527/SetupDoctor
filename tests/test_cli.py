@@ -258,6 +258,42 @@ class TestSetupDoctor(unittest.TestCase):
             result = scan_workspace(self.root)
         self.assertEqual([p['project'] for p in result['projects']], ['.', 'apps/web'])
 
+    def test_workspace_unsupported_patterns_are_reported_without_echoing_them(self):
+        marker = 'SD_UNTRUSTED_TEXT'
+        self.write('package.json', json.dumps(
+            {'workspaces': ['apps/*', 'apps/**', marker + '/**']}))
+        self.write('package-lock.json', '{}')
+        self.write('apps/web/package.json', '{}')
+        self.write('apps/nested/deep/package.json', '{}')
+        result = scan_workspace(self.root)
+        self.assertIn('workspace-patterns-unsupported',
+                      [f['code'] for f in result['workspace_findings']])
+        self.assertNotIn(marker, json.dumps(result))
+        projects = {p['project']: p for p in result['projects']}
+        # The supported sibling still declares its member.
+        self.assertTrue(projects['apps/web']['declared_node_workspace_member'])
+        # The recursive pattern is not applied, so this member's membership stays unverified.
+        self.assertFalse(projects['apps/nested/deep']['declared_node_workspace_member'])
+
+    def test_workspace_malformed_declarations_warn_and_plain_roots_do_not(self):
+        self.write('apps/web/package.json', '{}')
+        for workspaces, declared in (('apps/*', False), ({'packages': 'apps/*'}, False),
+                                     (42, False), ([42, 'apps/*'], True)):
+            with self.subTest(workspaces=workspaces):
+                self.write('package.json', json.dumps({'workspaces': workspaces}))
+                result = scan_workspace(self.root)
+                self.assertIn('workspace-patterns-unsupported',
+                              [f['code'] for f in result['workspace_findings']])
+                web = [p for p in result['projects'] if p['project'] == 'apps/web'][0]
+                self.assertEqual(web['declared_node_workspace_member'], declared)
+        # A root scan without --workspace reports nothing about workspace patterns.
+        self.write('package.json', json.dumps({'workspaces': ['apps/**']}))
+        self.assertNotIn('workspace-patterns-unsupported', self.codes(self.scan()))
+        # An absent or empty declaration is not a warning either.
+        self.write('package.json', '{}')
+        self.assertEqual([f['code'] for f in scan_workspace(self.root)['workspace_findings']
+                          if f['code'].startswith('workspace-patterns')], [])
+
     def test_nested_requirements_resolve_from_including_file(self):
         self.write('requirements.txt', '-r deps/main.txt\n')
         self.write('deps/main.txt', '--constraint=constraints.txt # pinned\n-r absent.txt\n')
