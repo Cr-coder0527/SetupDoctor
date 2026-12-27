@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from setupdoctor import __version__
 from setupdoctor.cli import Scan, compare_python, main, scan_workspace
 
 class TestSetupDoctor(unittest.TestCase):
@@ -424,6 +425,34 @@ class TestSetupDoctor(unittest.TestCase):
                         self.assertEqual(status, int(expected))
                         if '--json' in mode:
                             self.assertEqual(json.loads(output.getvalue()), report)
+
+    def test_version_exits_without_scanning_or_validating_path(self):
+        output = io.StringIO()
+        with patch('setupdoctor.cli.Scan', side_effect=AssertionError('unexpected scan')), \
+                patch('setupdoctor.cli.scan_workspace', side_effect=AssertionError('unexpected scan')), \
+                contextlib.redirect_stdout(output):
+            with self.assertRaises(SystemExit) as exc:
+                main([str(self.root / 'nonexistent'), '--workspace', '--version'])
+        self.assertEqual(exc.exception.code, 0)
+        self.assertEqual(output.getvalue().strip(), f'SetupDoctor {__version__}')
+
+    def test_report_version_metadata_in_both_modes(self):
+        self.write('pyproject.toml', '[project]\nrequires-python = ">=3.11"\n')
+        self.write('apps/api/pyproject.toml', '[project]\nname = "api"\n')
+        for mode in ([], ['--workspace']):
+            with self.subTest(mode=mode):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    status = main([str(self.root), *mode, '--json'])
+                report = json.loads(output.getvalue())
+                self.assertEqual(status, 0)
+                self.assertEqual(report['schema_version'], 2)
+                self.assertEqual(report['setupdoctor_version'], __version__)
+                self.assertEqual(report['python_version'], self.scan()['python_version'])
+                if mode:
+                    for project in report['projects']:
+                        self.assertEqual(project['setupdoctor_version'], report['setupdoctor_version'])
+                        self.assertEqual(project['python_version'], report['python_version'])
 
     def test_cli_json_and_exit_code(self):
         self.write('package.json', '{invalid')
