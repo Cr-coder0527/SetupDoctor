@@ -80,6 +80,33 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertNotIn('definitely-not-a-real-secret', report)
         self.assertNotIn('SD_DEFINED_TOKEN', report)
 
+    def test_env_dist_recognized_as_example_template(self):
+        self.write('.env.example', 'SD_DUP_TOKEN=example_val\n')
+        self.write('.env.dist', (
+            'SD_DUP_TOKEN=dist_dup_secret_literal\n'
+            'SD_DIST_MISSING=dist_missing_secret_literal\n'
+            'SD_DIST_DEFINED=dist_defined_secret_literal\n'
+        ))
+        self.write('.env', 'SD_DIST_DEFINED=local_defined_secret_literal\n')
+        self.write('main.py', 'import os\na=os.getenv("SD_DIST_MISSING")\n')
+        report = self.scan()
+        raw = json.dumps(report)
+        missing = [f for f in report['findings'] if f['code'] == 'env-not-configured']
+        undoc = [f for f in report['findings'] if f['code'] == 'env-undocumented']
+        self.assertEqual(
+            [(f['message'], f['evidence']) for f in missing],
+            [
+                ('Example key SD_DIST_MISSING has no recognized local definition.', '.env.dist:2'),
+                ('Example key SD_DUP_TOKEN has no recognized local definition.', '.env.example:1'),
+            ],
+        )
+        self.assertEqual(undoc, [])
+        self.assertNotIn('SD_DIST_DEFINED', raw)
+        self.assertNotIn('dist_dup_secret_literal', raw)
+        self.assertNotIn('dist_missing_secret_literal', raw)
+        self.assertNotIn('dist_defined_secret_literal', raw)
+        self.assertNotIn('local_defined_secret_literal', raw)
+
     def test_project_code_never_executed(self):
         self.write('package.json', '{"scripts":{"dev":"touch DO_NOT_CREATE"}}')
         self.write('setup.py', 'from pathlib import Path; Path("DO_NOT_CREATE").touch()')

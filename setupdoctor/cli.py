@@ -291,7 +291,7 @@ class Scan:
                       'requirements traversal', 'Inspect remaining includes manually.')
 
     def environment(self):
-        examples = [f for f in ('.env.example', '.env.sample', '.env.template') if self.exists(f)]
+        examples = [f for f in ('.env.example', '.env.sample', '.env.template', '.env.dist') if self.exists(f)]
         templates = {}
         configured = set(os.environ.keys())
         for name in ('.env', '.env.local', '.env.development', '.env.development.local'):
