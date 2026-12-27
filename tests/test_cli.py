@@ -123,6 +123,69 @@ class TestSetupDoctor(unittest.TestCase):
             result = scan_workspace(self.root)
         self.assertEqual([p['project'] for p in result['projects']], ['.', 'apps/web'])
 
+    def test_nested_requirements_resolve_from_including_file(self):
+        self.write('requirements.txt', '-r deps/main.txt\n')
+        self.write('deps/main.txt', '--constraint=constraints.txt # pinned\n-r absent.txt\n')
+        self.write('deps/constraints.txt', 'example-package==1.0\n')
+        findings = [f for f in self.scan()['findings'] if f['code'] == 'requirements-include']
+        self.assertEqual([f['evidence'] for f in findings], ['deps/main.txt:2'])
+
+    def test_requirements_cycle_and_shared_file(self):
+        self.write('requirements.txt', '-r a.txt\n-r b.txt\n')
+        self.write('a.txt', '-r common.txt\n-r b.txt\n')
+        self.write('b.txt', '-r common.txt\n-r a.txt\n')
+        self.write('common.txt', 'example-package\n')
+        findings = [f for f in self.scan()['findings'] if f['code'] == 'requirements-include-cycle']
+        self.assertEqual([f['evidence'] for f in findings], ['b.txt:2'])
+
+    def test_requirements_diamond_has_no_cycle(self):
+        self.write('requirements.txt', '-r a.txt\n-r b.txt\n')
+        self.write('a.txt', '-r common.txt\n')
+        self.write('b.txt', '-r common.txt\n')
+        self.write('common.txt', '-c absent.txt\n')
+        findings = self.scan()['findings']
+        self.assertFalse(any(f['code'] == 'requirements-include-cycle' for f in findings))
+        self.assertEqual([f['evidence'] for f in findings if f['code'] == 'requirements-include'],
+                         ['common.txt:1'])
+
+    def test_requirements_external_and_symlinks_not_read(self):
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside) / 'private.txt'
+            external.write_text('-r private-marker.txt\n')
+            (self.root / 'link.txt').symlink_to(external)
+            (self.root / 'linked').symlink_to(external.parent, target_is_directory=True)
+            self.write('requirements.txt',
+                       f'-r {external}\n-r link.txt\n-r linked/private.txt\n'
+                       '-r https://example.invalid/SECRET_URL_MARKER\n')
+            report = self.scan()
+        data = json.dumps(report)
+        self.assertNotIn(str(external), data)
+        self.assertNotIn('SECRET_URL_MARKER', data)
+        self.assertNotIn('private-marker', data)
+        self.assertEqual([f['evidence'] for f in report['findings'] if
+                          f['code'] == 'requirements-include-unverified'],
+                         ['requirements.txt:2', 'requirements.txt:3', 'requirements.txt:4'])
+        self.assertEqual([f['evidence'] for f in report['findings'] if
+                          f['code'] == 'requirements-include'], ['requirements.txt:1'])
+
+    def test_requirements_bounds(self):
+        self.write('requirements.txt', '-r first.txt\n')
+        self.write('first.txt', '-r second.txt\n')
+        self.write('second.txt', '-r third.txt\n')
+        self.write('third.txt', '-r absent.txt\n')
+        for bound in ('MAX_REQUIREMENTS_DEPTH', 'MAX_REQUIREMENTS_FILES'):
+            with self.subTest(bound=bound), patch('setupdoctor.cli.'+bound, 1):
+                report = self.scan()
+                self.assertIn('requirements-scan-limit', self.codes(report))
+                self.assertNotIn('requirements-include', self.codes(report))
+
+    def test_requirements_workspace_relative_include_evidence(self):
+        self.write('apps/api/requirements.txt', '-r ../../common/base.txt\n')
+        self.write('common/base.txt', '-r missing.txt\n')
+        report = scan_workspace(self.root)['projects'][1]
+        self.assertEqual([f['evidence'] for f in report['findings'] if
+                          f['code'] == 'requirements-include'], ['common/base.txt:1'])
+
     def test_cli_json_and_exit_code(self):
         self.write('package.json', '{invalid')
         out = io.StringIO()

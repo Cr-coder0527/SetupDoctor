@@ -14,6 +14,8 @@ MAX_FILES = 400
 MAX_PROJECTS = 40
 MAX_DISCOVERY_DIRS = 1000
 MAX_DISCOVERY_DEPTH = 4
+MAX_REQUIREMENTS_FILES = 100
+MAX_REQUIREMENTS_DEPTH = 10
 PROJECT_MANIFESTS = {'package.json', 'pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg'}
 EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', 'dist', 'build', '.next',
             '__pycache__', '.pytest_cache', '.mypy_cache', 'vendor', 'coverage'}
@@ -184,16 +186,99 @@ class Scan:
                       'Confirm the intended Python dependency manager.')
         elif len(pins) == 1:
             self.need(PY_PINS[pins[0]], pins[0])
-        requirements = self.read('requirements.txt') if self.exists('requirements.txt') else None
-        if requirements:
-            for n, line in enumerate(requirements.splitlines(), 1):
-                match = re.match(r'^\s*(?:-r\s+|--requirement\s+)([-A-Za-z0-9_./]+)\s*$', line)
-                if match:
-                    ref = self.root / match.group(1)
-                    if not ref.resolve().is_relative_to(self.workspace_root) or not ref.is_file():
-                        self.emit('error', 'requirements-include', 'Included requirements file is missing or outside checkout.',
-                                  f'requirements.txt:{n}', 'Correct the included requirements path; do not follow external paths automatically.')
+        if self.exists('requirements.txt'):
+            self.requirements_includes()
         return True
+
+    def requirements_includes(self):
+        """Follow bounded, simple local pip requirement/constraint includes."""
+        visited = set()
+        active = set()
+        limited = False
+        root = self.workspace_root.resolve()
+        # Parse only simple local paths; never resolve URL includes or shell syntax.
+        include = re.compile(
+            r'^\s*(?:-(?:r|c)\s*|--(?:requirement|constraint)(?:\s+|=))'
+            r'([-A-Za-z0-9_./]+)(?:\s+#.*)?\s*$'
+        )
+        prefix = re.compile(r'^\s*(?:-[rc](?:\S|\s|$)|--(?:requirement|constraint)(?:\s|=|$))')
+
+        def relative(path):
+            return path.relative_to(root).as_posix()
+
+        def visit(path, depth):
+            nonlocal limited
+            if path in visited:
+                return
+            if depth > MAX_REQUIREMENTS_DEPTH or len(visited) >= MAX_REQUIREMENTS_FILES:
+                limited = True
+                return
+            visited.add(path)
+            active.add(path)
+            try:
+                if path.stat().st_size > MAX_FILE:
+                    self.emit('warning', 'file-limit', 'File skipped: larger than diagnostic limit.',
+                              relative(path), 'Review this file manually.')
+                    return
+                with path.open('rb') as handle:
+                    data = handle.read(MAX_FILE + 1)
+                if len(data) > MAX_FILE:
+                    self.emit('warning', 'file-limit', 'File skipped: larger than diagnostic limit.',
+                              relative(path), 'Review this file manually.')
+                    return
+                data = data.decode('utf-8-sig')
+                for n, line in enumerate(data.splitlines(), 1):
+                    evidence = f'{relative(path)}:{n}'
+                    match = include.fullmatch(line)
+                    if not match:
+                        if prefix.match(line):
+                            self.emit('warning', 'requirements-include-unverified',
+                                      'Include syntax is not a supported simple local path.',
+                                      evidence, 'Inspect this include manually; URLs and complex paths are never followed.')
+                        continue
+                    # Absolute paths are not portable even when pointing inside the checkout.
+                    raw = Path(match.group(1))
+                    ref = path.parent / raw
+                    try:
+                        if raw.is_absolute():
+                            raise OSError
+                        # Check the lexical path before resolving away any symlink.
+                        cursor = root
+                        for part in ref.relative_to(root).parts:
+                            cursor = cursor.parent if part == '..' else cursor / part
+                            if not cursor.is_relative_to(root):
+                                raise OSError
+                            if cursor.is_symlink():
+                                break
+                        else:
+                            target = cursor
+                            if not target.is_file():
+                                raise OSError
+                            if target in active:
+                                self.emit('error', 'requirements-include-cycle',
+                                          'Requirements include forms a cycle.',
+                                          evidence, 'Remove the circular include before installing dependencies.')
+                            else:
+                                visit(target, depth + 1)
+                            continue
+                        self.emit('warning', 'requirements-include-unverified',
+                                  'Requirements include crosses a symlink; target was not read.',
+                                  evidence, 'Check the symlink target manually.')
+                    except (OSError, RuntimeError, ValueError):
+                        self.emit('error', 'requirements-include',
+                                  'Included requirements/constraint file is missing or outside checkout.',
+                                  evidence, 'Correct the local include path; external paths are not followed.')
+            except (OSError, UnicodeError):
+                self.emit('warning', 'read-error', 'File could not be read as UTF-8.',
+                          relative(path), 'Review it manually.')
+            finally:
+                active.remove(path)
+
+        visit(self.root / 'requirements.txt', 0)
+        if limited:
+            self.emit('warning', 'requirements-scan-limit',
+                      'Requirements include scan reached its file or depth limit.',
+                      'requirements traversal', 'Inspect remaining includes manually.')
 
     def environment(self):
         examples = [f for f in ('.env.example', '.env.sample', '.env.template') if self.exists(f)]

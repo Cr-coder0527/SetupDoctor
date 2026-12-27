@@ -4,7 +4,7 @@
 
 **Find common setup blockers before you run someone else's code.**
 
-A dependency-free, local-first preflight CLI for Python, Node.js and monorepo checkouts. Diagnose missing tools, incompatible Python versions, package-manager/lockfile mismatches, missing requirements files and undocumented environment variables — without installing anything or executing the project.
+A dependency-free, local-first preflight CLI for Python, Node.js and monorepo checkouts. Diagnose missing tools, incompatible Python versions, package-manager/lockfile mismatches, missing or circular local requirements includes and undocumented environment variables — without installing anything or executing the project.
 
 ```text
 SetupDoctor | local, read-only | Python + Node
@@ -49,7 +49,7 @@ The scanner makes no network requests, uses no telemetry, and does not run proje
 
 | Checkout | Evidence SetupDoctor inspects |
 | --- | --- |
-| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; missing requirements includes; declared console entry points |
+| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; nested requirements/constraint includes (missing paths and cycles); declared console entry points |
 | Node.js | `package.json`, npm/pnpm/Yarn/Bun lockfiles and declared manager; runtime discoverability on PATH; version declarations; dev/start/build/test script names |
 | Monorepo | Nested Python and Node projects; recognized workspace membership; inherited root lockfiles; conflicting package managers |
 | Environment | Names in local `.env` files, example files, inherited environment and static source references. No secret values are reported. |
@@ -68,17 +68,32 @@ Workspace mode discovers manifest directories up to four levels below the select
 
 For npm/Yarn/Bun-style `package.json` declarations, simple single-segment globs such as `apps/*` and exact paths are recognized. If one root lockfile exists, matching members report it as inherited. An explicit conflicting member manager is an error. Relative requirements includes may point to another file within the workspace. `pnpm-workspace.yaml` is detected, but advanced YAML, recursive globs, negation and custom layouts are not interpreted; scan those app roots directly or inspect membership manually. Root `.env` values are never assumed inherited by children.
 
+## Recursive requirements checks
+
+Starting at each project's `requirements.txt`, SetupDoctor follows simple local
+`-r` / `--requirement` and `-c` / `--constraint` paths (including long-option
+`=path` syntax). Each path is relative to the file containing it. Nested
+missing files and circular includes produce errors with file-and-line evidence;
+shared files are scanned once. Workspace mode permits references within the
+selected workspace root.
+
+Traversal is limited to 100 files, 10 nested levels and the existing 512 KiB
+file limit per file. URLs, quoted/complex paths and symlinked targets are not
+read; the report identifies these as unverified instead of exposing include
+contents or trying to download them. Absolute paths and paths outside the
+selected checkout are unsupported.
+
 ## Exit codes and testing
 
 - **0:** No detected errors. Warnings may still exist.
-- **1:** A concrete detected blocker exists, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch or missing requirements include.
+- **1:** A concrete detected blocker exists, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch, missing requirements include or include cycle.
 - **2:** CLI argument error.
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-Verified locally on Python 3.12.16: 13 unit tests passed. Both bundled examples are intentionally broken and exit 1. The test suite includes regression checks for secret-value suppression, no execution of project code, symlink exclusions, workspace discovery and manifest/lockfile mismatches.
+Verified locally on Python 3.12.16: 19 unit tests passed. Both bundled examples are intentionally broken and exit 1. The test suite includes regression checks for secret-value suppression, no execution of project code, symlink exclusions, workspace discovery, manifest/lockfile mismatches and recursive requirements checks.
 
 ## Safety and limitations
 
