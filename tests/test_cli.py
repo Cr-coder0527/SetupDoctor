@@ -462,5 +462,48 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(json.loads(out.getvalue())['summary']['error'], 1)
 
+    def test_pipenv_manifest_and_lockfile(self):
+        self.write('Pipfile', '[packages]\nrequests = "*"\n')
+        report = self.scan()
+        self.assertNotIn('stack-unknown', self.codes(report))
+        self.assertIn('pipenv-lock-missing', self.codes(report))
+
+        self.write('Pipfile.lock', '{"default": {}}')
+        with patch('setupdoctor.cli.shutil.which', side_effect=lambda name: '/usr/bin/pipenv' if name == 'pipenv' else None):
+            report = self.scan()
+        codes = self.codes(report)
+        self.assertNotIn('stack-unknown', codes)
+        self.assertNotIn('pipenv-lock-missing', codes)
+        self.assertIn('pipenv-lock-present', codes)
+        pipenv = [f for f in report['findings'] if f['evidence'] in ('Pipfile', 'Pipfile.lock') and f['code'] in ('tool-present', 'tool-missing')]
+        self.assertTrue(any(f['code'] == 'tool-present' and 'pipenv' in f['message'] for f in pipenv))
+
+        with patch('setupdoctor.cli.shutil.which', return_value=None):
+            report = self.scan()
+        self.assertTrue(any(f['code'] == 'tool-missing' and 'pipenv' in f['message'] for f in report['findings']))
+
+    def test_pipenv_lockfile_only_is_a_python_stack(self):
+        self.write('Pipfile.lock', '{}')
+        report = self.scan()
+        self.assertNotIn('stack-unknown', self.codes(report))
+        self.assertIn('pipenv-lock-present', self.codes(report))
+
+    def test_pipenv_workspace_member_is_discovered(self):
+        self.write('apps/api/Pipfile', '[packages]\n')
+        self.write('apps/api/Pipfile.lock', '{}')
+        report = scan_workspace(self.root)
+        projects = {p['project']: p for p in report['projects']}
+        self.assertIn('apps/api', projects)
+        codes = {f['code'] for f in projects['apps/api']['findings']}
+        self.assertNotIn('stack-unknown', codes)
+        self.assertIn('pipenv-lock-present', codes)
+
+    def test_existing_python_lockfiles_still_checked(self):
+        self.write('pyproject.toml', '[project]\nname = "demo"\n')
+        self.write('poetry.lock', '')
+        report = self.scan()
+        self.assertTrue(any(f['evidence'] == 'poetry.lock' for f in report['findings']))
+        self.assertNotIn('pipenv-lock-present', self.codes(report))
+
 if __name__ == '__main__':
     unittest.main()

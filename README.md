@@ -51,7 +51,7 @@ The scanner makes no network requests, uses no telemetry, and does not run proje
 
 | Checkout | Evidence SetupDoctor inspects |
 | --- | --- |
-| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; nested requirements/constraint includes (missing paths and cycles); declared console entry points |
+| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; Pipenv `Pipfile` and `Pipfile.lock`; nested requirements/constraint includes (missing paths and cycles); declared console entry points |
 | Node.js | `package.json`, npm/pnpm/Yarn/Bun lockfiles and declared manager; runtime discoverability on PATH; version declarations; dev/start/build/test script names |
 | Monorepo | Nested Python and Node projects; recognized workspace membership; inherited root lockfiles; conflicting package managers |
 | Environment | Names in local `.env` files, example files, inherited environment and static source references. No secret values are reported. |
