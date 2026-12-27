@@ -16,7 +16,7 @@ MAX_DISCOVERY_DIRS = 1000
 MAX_DISCOVERY_DEPTH = 4
 MAX_REQUIREMENTS_FILES = 100
 MAX_REQUIREMENTS_DEPTH = 10
-PROJECT_MANIFESTS = {'package.json', 'pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg'}
+PROJECT_MANIFESTS = {'package.json', 'pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg', 'Pipfile', 'Pipfile.lock'}
 EXCLUDED = {'.git', '.venv', 'venv', 'node_modules', 'dist', 'build', '.next',
             '__pycache__', '.pytest_cache', '.mypy_cache', 'vendor', 'coverage'}
 SOURCE_SUFFIXES = {'.py', '.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs'}
@@ -26,7 +26,7 @@ ENV_REF = re.compile(
     r"""\bos\.(?:getenv\(|environ\.get\(|environ\[)\s*['"]([A-Za-z_]\w*)['"]""",
     re.ASCII,
 )
-TOOL_NAMES = ('python', 'node', 'npm', 'pnpm', 'yarn', 'bun', 'uv', 'poetry', 'docker')
+TOOL_NAMES = ('python', 'node', 'npm', 'pnpm', 'yarn', 'bun', 'uv', 'poetry', 'pipenv', 'docker')
 PINS = {'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm',
         'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun',
         'bun.lockb': 'bun'}
@@ -163,7 +163,7 @@ class Scan:
         return True
 
     def python(self):
-        files = [name for name in ('pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg') if self.exists(name)]
+        files = [name for name in ('pyproject.toml', 'requirements.txt', 'setup.py', 'setup.cfg', 'Pipfile', 'Pipfile.lock') if self.exists(name)]
         if not files:
             return False
         self.emit('info', 'tool-present', 'SetupDoctor is running on a Python interpreter.',
@@ -198,6 +198,15 @@ class Scan:
             self.need(PY_PINS[pins[0]], pins[0])
         if self.exists('requirements.txt'):
             self.requirements_includes()
+        if self.exists('Pipfile') or self.exists('Pipfile.lock'):
+            evidence = 'Pipfile' if self.exists('Pipfile') else 'Pipfile.lock'
+            self.need('pipenv', evidence)
+            if self.exists('Pipfile') and not self.exists('Pipfile.lock'):
+                self.emit('warning', 'pipenv-lock-missing', 'Pipfile found but Pipfile.lock is missing.',
+                          'Pipfile', 'If this project uses Pipenv, confirm whether a lockfile is expected.')
+            elif self.exists('Pipfile.lock'):
+                self.emit('info', 'pipenv-lock-present', 'Pipenv lockfile is present; lock contents were not parsed.',
+                          'Pipfile.lock', 'Use the lockfile according to the repository instructions.')
         return True
 
     def requirements_includes(self):
