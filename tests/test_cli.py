@@ -33,6 +33,34 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertIn('node-entrypoints', self.codes(report))
         self.assertGreater(report['summary']['error'], 0)
 
+    def test_node_version_pins(self):
+        self.write('package.json', '{}')
+        self.write('.nvmrc', '  v18.20.0\n')
+        self.write('.node-version', '18.20.0\n')
+        codes = self.codes(self.scan())
+        self.assertNotIn('node-version-conflict', codes)
+        self.assertIn('node-version-unverified', codes)
+
+        self.write('.node-version', '20.11.0')
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            report = self.scan()
+        conflict = next(f for f in report['findings'] if f['code'] == 'node-version-conflict')
+        self.assertEqual(conflict['severity'], 'warning')
+        self.assertEqual(conflict['evidence'], '.nvmrc, .node-version')
+        self.assertNotIn('18.20.0', json.dumps(report))
+        self.assertNotIn('20.11.0', json.dumps(report))
+
+    def test_unverified_node_version_pins(self):
+        self.write('package.json', '{}')
+        self.write('.nvmrc', 'v18.20.0')
+        self.assertIn('node-version-unverified', self.codes(self.scan()))
+        for value in ('lts/*', '>=20', '20.11', '020.11.0', '20.11.0\n18.20.0', 'v20.11.0-beta', ''):
+            with self.subTest(value=value):
+                self.write('.node-version', value)
+                codes = self.codes(self.scan())
+                self.assertIn('node-version-unverified', codes)
+                self.assertNotIn('node-version-conflict', codes)
+
     def test_python_version_requirements(self):
         self.write('pyproject.toml', '[project]\nrequires-python = ">=99"\n')
         self.write('requirements.txt', '-r missing.txt')

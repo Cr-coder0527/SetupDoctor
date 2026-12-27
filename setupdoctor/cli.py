@@ -30,6 +30,7 @@ TOOL_NAMES = ('python', 'node', 'npm', 'pnpm', 'yarn', 'bun', 'uv', 'poetry', 'd
 PINS = {'package-lock.json': 'npm', 'npm-shrinkwrap.json': 'npm',
         'pnpm-lock.yaml': 'pnpm', 'yarn.lock': 'yarn', 'bun.lock': 'bun',
         'bun.lockb': 'bun'}
+NODE_PIN = re.compile(r'v?((?:(?:0|[1-9][0-9]*)\.){2}(?:0|[1-9][0-9]*))')
 PY_PINS = {'uv.lock': 'uv', 'poetry.lock': 'poetry'}
 
 @dataclass(frozen=True)
@@ -132,7 +133,16 @@ class Scan:
             self.emit('warning', 'node-lock-missing', 'No recognized Node lockfile found.', 'package.json',
                       'If this is an application, confirm the expected reproducible dependency lockfile.')
         engines = manifest.get('engines')
-        if (isinstance(engines, dict) and 'node' in engines) or self.exists('.nvmrc') or self.exists('.node-version'):
+        pins = [name for name in ('.nvmrc', '.node-version') if self.exists(name)]
+        exact = []
+        for name in pins:
+            text = self.read(name)
+            if text is not None and (match := NODE_PIN.fullmatch(text.strip())):
+                exact.append(match[1])
+        if len(exact) == 2 and exact[0] != exact[1]:
+            self.emit('warning', 'node-version-conflict', 'Node version pin files disagree.',
+                      ', '.join(pins), 'Align both files on the intended Node version.')
+        elif (isinstance(engines, dict) and 'node' in engines) or pins:
             self.emit('warning', 'node-version-unverified', 'Repository declares a Node version; local version was not executed.',
                       'package.json:engines.node' if isinstance(engines, dict) and 'node' in engines else 'Node version pin file',
                       'Compare node --version with the repository pin manually.')
