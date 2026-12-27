@@ -373,6 +373,23 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertEqual([f['evidence'] for f in report['findings'] if
                           f['code'] == 'requirements-include'], ['common/base.txt:1'])
 
+    def test_cli_failure_threshold(self):
+        for severity in ('info', 'warning', 'error'):
+            counts = dict.fromkeys(('error', 'warning', 'info'), 0)
+            counts[severity] = 1
+            report = dict(summary=counts, findings=[], projects=[], workspace_findings=[])
+            for mode in ([], ['--json'], ['--workspace'], ['--workspace', '--json']):
+                for threshold in ([], ['--fail-on', 'warning']):
+                    with self.subTest(severity=severity, mode=mode, threshold=threshold):
+                        with patch('setupdoctor.cli.Scan.result', return_value=report), \
+                                patch('setupdoctor.cli.scan_workspace', return_value=report), \
+                                contextlib.redirect_stdout(io.StringIO()) as output:
+                            status = main([str(self.root), *mode, *threshold])
+                        expected = severity == 'error' or (severity == 'warning' and bool(threshold))
+                        self.assertEqual(status, int(expected))
+                        if '--json' in mode:
+                            self.assertEqual(json.loads(output.getvalue()), report)
+
     def test_cli_json_and_exit_code(self):
         self.write('package.json', '{invalid')
         out = io.StringIO()

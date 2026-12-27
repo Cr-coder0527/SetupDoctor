@@ -86,8 +86,12 @@ selected checkout are unsupported.
 
 ## Exit codes and testing
 
-- **0:** No detected errors. Warnings may still exist.
-- **1:** A concrete detected blocker exists, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch, missing requirements include or include cycle.
+By default only errors fail a scan. To also fail on warnings, use
+`setupdoctor . --workspace --json --fail-on warning`. This changes only
+the exit status, so the same threshold works with text and JSON reports.
+
+- **0:** No findings at or above the selected threshold.
+- **1:** A warning with `--fail-on warning`, or a concrete detected blocker, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch, missing requirements include or include cycle.
 - **2:** CLI argument error.
 
 ```sh

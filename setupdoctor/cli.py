@@ -474,6 +474,8 @@ def main(argv=None):
     parser.add_argument('path', nargs='?', default='.', help='project root to inspect')
     parser.add_argument('--json', action='store_true', help='machine-readable report')
     parser.add_argument('--workspace', action='store_true', help='discover nested Python and Node packages')
+    parser.add_argument('--fail-on', choices=('error', 'warning'), default='error',
+                        help='minimum severity that exits with status 1 (default: error)')
     args = parser.parse_args(argv)
     root = Path(args.path)
     if not root.is_dir():
@@ -495,7 +497,8 @@ def main(argv=None):
                 print(f"          Evidence: {item['evidence']}")
                 print(f"          Next: {item['action']}")
         print('\nSummary: ' + ', '.join(f'{v} {k}' for k,v in report['summary'].items()))
-    return int(report['summary']['error'] > 0)
+    summary = report['summary']
+    return int(summary['error'] > 0 or (args.fail_on == 'warning' and summary['warning'] > 0))
 
 if __name__ == '__main__':
     raise SystemExit(main())
