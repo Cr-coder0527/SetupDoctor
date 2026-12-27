@@ -335,8 +335,11 @@ class Scan:
     def result(self):
         node = self.node()
         python = self.python()
-        if self.exists('Dockerfile') or self.exists('compose.yaml') or self.exists('docker-compose.yml'):
-            self.need('docker', 'Dockerfile / compose file')
+        docker_files = [name for name in ('Dockerfile', 'compose.yaml', 'compose.yml',
+                                         'docker-compose.yaml', 'docker-compose.yml')
+                        if self.exists(name)]
+        if docker_files:
+            self.need('docker', ', '.join(docker_files))
         if not node and not python:
             self.emit('warning', 'stack-unknown', 'No supported top-level Node or Python manifest detected.', '.',
                       'Point SetupDoctor at the application directory; other ecosystems are not supported yet.')

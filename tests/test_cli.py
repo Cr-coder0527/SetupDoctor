@@ -73,6 +73,51 @@ class TestSetupDoctor(unittest.TestCase):
             (self.root / 'linkdir').symlink_to(Path(outside), target_is_directory=True)
             self.assertNotIn('SD_LINK_TOKEN', json.dumps(self.scan()))
 
+    def test_docker_detects_each_standard_compose_filename(self):
+        names = ('Dockerfile', 'compose.yaml', 'compose.yml',
+                 'docker-compose.yaml', 'docker-compose.yml')
+        for name in names:
+            for present in (False, True):
+                with self.subTest(name=name, present=present):
+                    self.write(name, '')
+                    try:
+                        with patch('setupdoctor.cli.shutil.which',
+                                   side_effect=lambda tool: '/bin/docker' if present and tool == 'docker' else None):
+                            findings = self.scan()['findings']
+                        docker = [f for f in findings if f['message'].startswith('docker ')]
+                        self.assertEqual(len(docker), 1)
+                        self.assertEqual(docker[0]['code'], 'tool-present' if present else 'tool-missing')
+                        self.assertEqual(docker[0]['severity'], 'info' if present else 'error')
+                        self.assertEqual(docker[0]['evidence'], name)
+                    finally:
+                        (self.root / name).unlink()
+
+    def test_docker_multiple_files_have_one_check_with_relative_evidence(self):
+        for name in ('docker-compose.yml', 'compose.yml', 'Dockerfile', 'compose.yaml'):
+            self.write(name, '')
+        with patch('setupdoctor.cli.shutil.which', return_value=None):
+            docker = [f for f in self.scan()['findings'] if f['message'].startswith('docker ')]
+        self.assertEqual(len(docker), 1)
+        self.assertEqual(docker[0]['evidence'], 'Dockerfile, compose.yaml, compose.yml, docker-compose.yml')
+        self.assertEqual(docker[0]['code'], 'tool-missing')
+
+    def test_docker_unrelated_directory_and_symlink_files_are_ignored(self):
+        self.write('docker-compose.override.yml', '')
+        self.write('nested/compose.yml', '')
+        (self.root / 'docker-compose.yaml').mkdir()
+        with tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / 'external.yml'
+            target.write_text('services: {}')
+            (self.root / 'compose.yaml').symlink_to(target)
+            (self.root / 'Dockerfile').symlink_to(target)
+            with patch('setupdoctor.cli.shutil.which', return_value=None):
+                self.assertFalse(any(f['message'].startswith('docker ') for f in self.scan()['findings']))
+                self.write('compose.yml', '')
+                docker = [f for f in self.scan()['findings'] if f['message'].startswith('docker ')]
+                self.assertEqual(len(docker), 1)
+                self.assertEqual(docker[0]['evidence'], 'compose.yml')
+                self.assertNotIn(str(target), json.dumps(docker))
+
     def test_clean_cli_exit(self):
         self.write('pyproject.toml', '[project]\nrequires-python = ">=3.11"\n')
         self.write('main.py', 'print("hello")')
