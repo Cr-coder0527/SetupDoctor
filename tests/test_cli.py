@@ -37,7 +37,9 @@ class TestSetupDoctor(unittest.TestCase):
         self.write('package.json', '{}')
         self.write('.nvmrc', '  v18.20.0\n')
         self.write('.node-version', '18.20.0\n')
-        self.assertFalse({'node-version-conflict', 'node-version-unverified'} & self.codes(self.scan()))
+        codes = self.codes(self.scan())
+        self.assertNotIn('node-version-conflict', codes)
+        self.assertIn('node-version-unverified', codes)
 
         self.write('.node-version', '20.11.0')
         with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):

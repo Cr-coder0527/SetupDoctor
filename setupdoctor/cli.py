@@ -142,7 +142,7 @@ class Scan:
         if len(exact) == 2 and exact[0] != exact[1]:
             self.emit('warning', 'node-version-conflict', 'Node version pin files disagree.',
                       ', '.join(pins), 'Align both files on the intended Node version.')
-        elif (isinstance(engines, dict) and 'node' in engines) or (pins and len(exact) < 2):
+        elif (isinstance(engines, dict) and 'node' in engines) or pins:
             self.emit('warning', 'node-version-unverified', 'Repository declares a Node version; local version was not executed.',
                       'package.json:engines.node' if isinstance(engines, dict) and 'node' in engines else 'Node version pin file',
                       'Compare node --version with the repository pin manually.')
