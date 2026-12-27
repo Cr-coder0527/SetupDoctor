@@ -1,0 +1,6 @@
+{
+  "name": "synthetic-broken-app",
+  "packageManager": "pnpm@9.0.0",
+  "engines": {"node": ">=22"},
+  "scripts": {"dev": "node app.js", "test": "node --test"}
+}
