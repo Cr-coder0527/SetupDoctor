@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from setupdoctor import __version__
 from setupdoctor.cli import Scan, compare_python, main, scan_workspace
 
 class TestSetupDoctor(unittest.TestCase):
@@ -94,6 +95,34 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertEqual(len(self.manager_findings(report)), 1)
         self.assertTrue(self.manager_findings(report)[0]['message'].startswith('yarn '))
 
+    def test_node_version_pins(self):
+        self.write('package.json', '{}')
+        self.write('.nvmrc', '  v18.20.0\n')
+        self.write('.node-version', '18.20.0\n')
+        codes = self.codes(self.scan())
+        self.assertNotIn('node-version-conflict', codes)
+        self.assertIn('node-version-unverified', codes)
+
+        self.write('.node-version', '20.11.0')
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            report = self.scan()
+        conflict = next(f for f in report['findings'] if f['code'] == 'node-version-conflict')
+        self.assertEqual(conflict['severity'], 'warning')
+        self.assertEqual(conflict['evidence'], '.nvmrc, .node-version')
+        self.assertNotIn('18.20.0', json.dumps(report))
+        self.assertNotIn('20.11.0', json.dumps(report))
+
+    def test_unverified_node_version_pins(self):
+        self.write('package.json', '{}')
+        self.write('.nvmrc', 'v18.20.0')
+        self.assertIn('node-version-unverified', self.codes(self.scan()))
+        for value in ('lts/*', '>=20', '20.11', '020.11.0', '20.11.0\n18.20.0', 'v20.11.0-beta', ''):
+            with self.subTest(value=value):
+                self.write('.node-version', value)
+                codes = self.codes(self.scan())
+                self.assertIn('node-version-unverified', codes)
+                self.assertNotIn('node-version-conflict', codes)
+
     def test_python_version_requirements(self):
         self.write('pyproject.toml', '[project]\nrequires-python = ">=99"\n')
         self.write('requirements.txt', '-r missing.txt')
@@ -101,6 +130,46 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertIn('requirements-include', self.codes(report))
         self.assertTrue(any(f['code']=='python-version' and f['severity']=='error' for f in report['findings']))
         self.assertIsNone(compare_python('~=3.11'))
+
+    def test_setup_cfg_python_requires(self):
+        for value, code, severity in (('>=99', 'python-version', 'error'), ('>=3.11, <4', 'python-version', 'info'),
+                                      ('~=3.11', 'python-version-unknown', 'warning')):
+            with self.subTest(value=value):
+                self.write('setup.cfg', f'[metadata]\nname = demo\n\n[options]\npython_requires = {value}\n')
+                found = [f for f in self.scan()['findings'] if f['code'] in ('python-version', 'python-version-unknown')]
+                self.assertEqual([(f['code'], f['severity'], f['evidence']) for f in found],
+                                 [(code, severity, 'setup.cfg:options.python_requires')])
+
+    def test_setup_cfg_python_requires_next_to_pyproject(self):
+        self.write('pyproject.toml', '[project]\nrequires-python = ">=3.11"\n')
+        self.write('setup.cfg', '[options]\npython_requires = >=99\n')
+        found = [f for f in self.scan()['findings'] if f['code'] == 'python-version']
+        self.assertEqual(sorted((f['severity'], f['evidence']) for f in found),
+                         [('error', 'setup.cfg:options.python_requires'), ('info', 'pyproject.toml:project.requires-python')])
+
+    def test_setup_cfg_without_python_requires(self):
+        for text in ('[metadata]\nname = demo\n', '[options]\npackages = find:\n', '[options]\npython_requires =\n'):
+            with self.subTest(text=text):
+                self.write('setup.cfg', text)
+                codes = self.codes(self.scan())
+                self.assertNotIn('python-version', codes)
+                self.assertNotIn('python-version-unknown', codes)
+
+    def test_setup_cfg_python_requires_is_read_statically(self):
+        self.write('setup.cfg', '[options]\npython_requires = >=99 %s %(token)s\n')
+        self.write('setup.py', 'from pathlib import Path; Path("DO_NOT_CREATE").touch()')
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            report = self.scan()
+        self.assertFalse((self.root / 'DO_NOT_CREATE').exists())
+        unknown = [f for f in report['findings'] if f['code'] == 'python-version-unknown']
+        self.assertEqual([f['evidence'] for f in unknown], ['setup.cfg:options.python_requires'])
+
+    def test_malformed_setup_cfg_does_not_echo_content(self):
+        self.write('setup.cfg', '[options]\npython_requires = >=99\npython_requires = >=98\nDO_NOT_ECHO = 1\n')
+        report = self.scan()
+        self.assertIn('manifest-invalid', self.codes(report))
+        self.assertNotIn('DO_NOT_ECHO', json.dumps(report))
+        self.assertNotIn('python-version', self.codes(report))
 
     def test_environment_names_never_values(self):
         self.write('.env.example', 'SD_MISSING_TOKEN=example_secret_literal\nSD_DEFINED_TOKEN=dummy1\n')
@@ -112,6 +181,33 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertNotIn('example_secret_literal', report)
         self.assertNotIn('definitely-not-a-real-secret', report)
         self.assertNotIn('SD_DEFINED_TOKEN', report)
+
+    def test_env_dist_recognized_as_example_template(self):
+        self.write('.env.example', 'SD_DUP_TOKEN=example_val\n')
+        self.write('.env.dist', (
+            'SD_DUP_TOKEN=dist_dup_secret_literal\n'
+            'SD_DIST_MISSING=dist_missing_secret_literal\n'
+            'SD_DIST_DEFINED=dist_defined_secret_literal\n'
+        ))
+        self.write('.env', 'SD_DIST_DEFINED=local_defined_secret_literal\n')
+        self.write('main.py', 'import os\na=os.getenv("SD_DIST_MISSING")\n')
+        report = self.scan()
+        raw = json.dumps(report)
+        missing = [f for f in report['findings'] if f['code'] == 'env-not-configured']
+        undoc = [f for f in report['findings'] if f['code'] == 'env-undocumented']
+        self.assertEqual(
+            [(f['message'], f['evidence']) for f in missing],
+            [
+                ('Example key SD_DIST_MISSING has no recognized local definition.', '.env.dist:2'),
+                ('Example key SD_DUP_TOKEN has no recognized local definition.', '.env.example:1'),
+            ],
+        )
+        self.assertEqual(undoc, [])
+        self.assertNotIn('SD_DIST_DEFINED', raw)
+        self.assertNotIn('dist_dup_secret_literal', raw)
+        self.assertNotIn('dist_missing_secret_literal', raw)
+        self.assertNotIn('dist_defined_secret_literal', raw)
+        self.assertNotIn('local_defined_secret_literal', raw)
 
     def test_project_code_never_executed(self):
         self.write('package.json', '{"scripts":{"dev":"touch DO_NOT_CREATE"}}')
@@ -192,6 +288,41 @@ class TestSetupDoctor(unittest.TestCase):
         self.write('package.json', '{"main":"dist/index.js"}')
         self.assertIn('node-main-unresolved', self.codes(self.scan()))
 
+    def test_node_main_file_and_directory_forms(self):
+        for entry, target in (('./app.cjs', 'app.cjs'), ('bin/run', 'bin/run'),
+                              ('src/app', 'src/app.js'), ('data', 'data.json'),
+                              ('addon', 'addon.node'), ('lib', 'lib/index.js'),
+                              ('config/', 'config/index.json'), ('.', 'index.node')):
+            with self.subTest(entry=entry):
+                self.write('package.json', json.dumps({'main': entry}))
+                self.write(target, '')
+                self.assertNotIn('node-main-unresolved', self.codes(self.scan()))
+
+    def test_node_main_stays_in_package(self):
+        self.write('outside.js', '')
+        self.write('pkg/index.js', '')
+        self.write('pkg/src/unrelated.js', '')
+        for entry in ('../outside', 'missing', 'src'):
+            with self.subTest(entry=entry):
+                self.write('pkg/package.json', json.dumps({'main': entry}))
+                self.assertIn('node-main-unresolved', self.codes(Scan(self.root / 'pkg').result()))
+
+    def test_node_main_skips_symlinks(self):
+        self.write('real/index.js', '')
+        (self.root / 'lib').mkdir()
+        try:
+            (self.root / 'linked').symlink_to(self.root / 'real', target_is_directory=True)
+            (self.root / 'app.js').symlink_to(self.root / 'real/index.js')
+            (self.root / 'lib/index.js').symlink_to(self.root / 'real/index.js')
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) != 1314:
+                raise
+            self.skipTest('Windows symlink privilege unavailable')
+        for entry in ('linked', 'linked/index.js', 'app', 'app.js', 'lib'):
+            with self.subTest(entry=entry):
+                self.write('package.json', json.dumps({'main': entry}))
+                self.assertIn('node-main-unresolved', self.codes(self.scan()))
+
     def test_workspace_detects_members_and_deduplicates_source(self):
         self.write('package.json', '{"workspaces":["apps/*"]}')
         self.write('package-lock.json', '{}')
@@ -229,12 +360,135 @@ class TestSetupDoctor(unittest.TestCase):
             result = scan_workspace(self.root)
         self.assertEqual([p['project'] for p in result['projects']], ['.', 'apps/web'])
 
+    def test_workspace_unsupported_patterns_are_reported_without_echoing_them(self):
+        marker = 'SD_UNTRUSTED_TEXT'
+        self.write('package.json', json.dumps(
+            {'workspaces': ['apps/*', 'apps/**', marker + '/**']}))
+        self.write('package-lock.json', '{}')
+        self.write('apps/web/package.json', '{}')
+        self.write('apps/nested/deep/package.json', '{}')
+        result = scan_workspace(self.root)
+        self.assertIn('workspace-patterns-unsupported',
+                      [f['code'] for f in result['workspace_findings']])
+        self.assertNotIn(marker, json.dumps(result))
+        projects = {p['project']: p for p in result['projects']}
+        # The supported sibling still declares its member.
+        self.assertTrue(projects['apps/web']['declared_node_workspace_member'])
+        # The recursive pattern is not applied, so this member's membership stays unverified.
+        self.assertFalse(projects['apps/nested/deep']['declared_node_workspace_member'])
+
+    def test_workspace_malformed_declarations_warn_and_plain_roots_do_not(self):
+        self.write('apps/web/package.json', '{}')
+        for workspaces, declared in (('apps/*', False), ({'packages': 'apps/*'}, False),
+                                     (42, False), ([42, 'apps/*'], True)):
+            with self.subTest(workspaces=workspaces):
+                self.write('package.json', json.dumps({'workspaces': workspaces}))
+                result = scan_workspace(self.root)
+                self.assertIn('workspace-patterns-unsupported',
+                              [f['code'] for f in result['workspace_findings']])
+                web = [p for p in result['projects'] if p['project'] == 'apps/web'][0]
+                self.assertEqual(web['declared_node_workspace_member'], declared)
+        # A root scan without --workspace reports nothing about workspace patterns.
+        self.write('package.json', json.dumps({'workspaces': ['apps/**']}))
+        self.assertNotIn('workspace-patterns-unsupported', self.codes(self.scan()))
+        # An absent or empty declaration is not a warning either.
+        self.write('package.json', '{}')
+        self.assertEqual([f['code'] for f in scan_workspace(self.root)['workspace_findings']
+                          if f['code'].startswith('workspace-patterns')], [])
+
     def test_nested_requirements_resolve_from_including_file(self):
         self.write('requirements.txt', '-r deps/main.txt\n')
         self.write('deps/main.txt', '--constraint=constraints.txt # pinned\n-r absent.txt\n')
         self.write('deps/constraints.txt', 'example-package==1.0\n')
         findings = [f for f in self.scan()['findings'] if f['code'] == 'requirements-include']
         self.assertEqual([f['evidence'] for f in findings], ['deps/main.txt:2'])
+
+    def test_requirements_quoted_local_paths(self):
+        self.write('requirements.txt', (
+            '-r "dev requirements.txt"\n'
+            "-c'shared constraints.txt'\n"
+            "--requirement='single quoted.txt' # comment\n"
+            '--constraint "double quoted.txt"\n'
+            '-r ordinary.txt\n'
+        ))
+        for name in ('dev requirements.txt', 'shared constraints.txt',
+                     'single quoted.txt', 'double quoted.txt', 'ordinary.txt'):
+            self.write(name, 'example-package==1.0\n')
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            findings = self.scan()['findings']
+        self.assertEqual([f for f in findings if f['code'].startswith('requirements-')], [])
+
+    def test_requirements_quoted_nested_and_missing_paths(self):
+        self.write('requirements.txt', '-r "nested dir/main file.txt"\n-r "missing file.txt"\n')
+        self.write('nested dir/main file.txt',
+                   "--constraint='pinned deps.txt'\n-r 'absent deps.txt'\n")
+        self.write('nested dir/pinned deps.txt', 'example-package\n')
+        findings = [f for f in self.scan()['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include', 'nested dir/main file.txt:2'),
+            ('requirements-include', 'requirements.txt:2'),
+        ])
+
+    def test_requirements_quoted_unsupported_syntax(self):
+        lines = (
+            '-r "https://example.invalid/SECRET_URL_MARKER"',
+            '-r "$HOME/SECRET_ENV_MARKER.txt"',
+            "-r '${SECRET_ENV_MARKER}.txt'",
+            '-r "$(echo SECRET_COMMAND_MARKER)"',
+            '-r "file;SECRET_COMMAND_MARKER.txt"',
+            '-r "file*.txt"',
+            '-r "bad\'quote.txt"',
+            '-r "unmatched.txt',
+            "-r 'unmatched.txt\"",
+            '-r "quoted.txt" extra.txt',
+            '-r ""',
+            '-r unquoted path.txt',
+        )
+        self.write('requirements.txt', '\n'.join(lines))
+        with patch('subprocess.run', side_effect=AssertionError('unexpected execution')):
+            report = self.scan()
+        findings = [f for f in report['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include-unverified', f'requirements.txt:{n}')
+            for n in range(1, len(lines) + 1)
+        ])
+        self.assertNotIn('SECRET_', json.dumps(report))
+
+    def test_requirements_quoted_external_and_symlinks_not_read(self):
+        with tempfile.TemporaryDirectory() as outside:
+            external = Path(outside) / 'private file.txt'
+            external.write_text('-r PRIVATE_MARKER.txt\n')
+            (self.root / 'linked file.txt').symlink_to(external)
+            (self.root / 'linked dir').symlink_to(external.parent, target_is_directory=True)
+            self.write('requirements.txt',
+                       f'-r "{external}"\n-c "../outside file.txt"\n'
+                       "-r 'linked file.txt'\n-r 'linked dir/private file.txt'\n")
+            report = self.scan()
+        findings = [f for f in report['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include', 'requirements.txt:1'),
+            ('requirements-include', 'requirements.txt:2'),
+            ('requirements-include-unverified', 'requirements.txt:3'),
+            ('requirements-include-unverified', 'requirements.txt:4'),
+        ])
+        data = json.dumps(report)
+        self.assertNotIn(str(external), data)
+        self.assertNotIn('PRIVATE_MARKER', data)
+
+    def test_requirements_quoted_cycle_and_bounds(self):
+        self.write('requirements.txt', '-r "first file.txt"\n')
+        self.write('first file.txt', '-r "second file.txt"\n')
+        self.write('second file.txt', "-r 'first file.txt'\n")
+        findings = [f for f in self.scan()['findings'] if f['code'].startswith('requirements-')]
+        self.assertEqual([(f['code'], f['evidence']) for f in findings], [
+            ('requirements-include-cycle', 'second file.txt:1')
+        ])
+        for bound in ('MAX_REQUIREMENTS_DEPTH', 'MAX_REQUIREMENTS_FILES'):
+            with self.subTest(bound=bound), patch('setupdoctor.cli.'+bound, 1):
+                codes = self.codes(self.scan())
+                self.assertIn('requirements-scan-limit', codes)
+                self.assertNotIn('requirements-include-cycle', codes)
+                self.assertNotIn('requirements-include-unverified', codes)
 
     def test_requirements_cycle_and_shared_file(self):
         self.write('requirements.txt', '-r a.txt\n-r b.txt\n')
@@ -292,6 +546,51 @@ class TestSetupDoctor(unittest.TestCase):
         self.assertEqual([f['evidence'] for f in report['findings'] if
                           f['code'] == 'requirements-include'], ['common/base.txt:1'])
 
+    def test_cli_failure_threshold(self):
+        for severity in ('info', 'warning', 'error'):
+            counts = dict.fromkeys(('error', 'warning', 'info'), 0)
+            counts[severity] = 1
+            report = dict(summary=counts, findings=[], projects=[], workspace_findings=[])
+            for mode in ([], ['--json'], ['--workspace'], ['--workspace', '--json']):
+                for threshold in ([], ['--fail-on', 'warning']):
+                    with self.subTest(severity=severity, mode=mode, threshold=threshold):
+                        with patch('setupdoctor.cli.Scan.result', return_value=report), \
+                                patch('setupdoctor.cli.scan_workspace', return_value=report), \
+                                contextlib.redirect_stdout(io.StringIO()) as output:
+                            status = main([str(self.root), *mode, *threshold])
+                        expected = severity == 'error' or (severity == 'warning' and bool(threshold))
+                        self.assertEqual(status, int(expected))
+                        if '--json' in mode:
+                            self.assertEqual(json.loads(output.getvalue()), report)
+
+    def test_version_exits_without_scanning_or_validating_path(self):
+        output = io.StringIO()
+        with patch('setupdoctor.cli.Scan', side_effect=AssertionError('unexpected scan')), \
+                patch('setupdoctor.cli.scan_workspace', side_effect=AssertionError('unexpected scan')), \
+                contextlib.redirect_stdout(output):
+            with self.assertRaises(SystemExit) as exc:
+                main([str(self.root / 'nonexistent'), '--workspace', '--version'])
+        self.assertEqual(exc.exception.code, 0)
+        self.assertEqual(output.getvalue().strip(), f'SetupDoctor {__version__}')
+
+    def test_report_version_metadata_in_both_modes(self):
+        self.write('pyproject.toml', '[project]\nrequires-python = ">=3.11"\n')
+        self.write('apps/api/pyproject.toml', '[project]\nname = "api"\n')
+        for mode in ([], ['--workspace']):
+            with self.subTest(mode=mode):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    status = main([str(self.root), *mode, '--json'])
+                report = json.loads(output.getvalue())
+                self.assertEqual(status, 0)
+                self.assertEqual(report['schema_version'], 2)
+                self.assertEqual(report['setupdoctor_version'], __version__)
+                self.assertEqual(report['python_version'], self.scan()['python_version'])
+                if mode:
+                    for project in report['projects']:
+                        self.assertEqual(project['setupdoctor_version'], report['setupdoctor_version'])
+                        self.assertEqual(project['python_version'], report['python_version'])
+
     def test_cli_json_and_exit_code(self):
         self.write('package.json', '{invalid')
         out = io.StringIO()
@@ -299,6 +598,49 @@ class TestSetupDoctor(unittest.TestCase):
             result = main([str(self.root), '--json'])
         self.assertEqual(result, 1)
         self.assertEqual(json.loads(out.getvalue())['summary']['error'], 1)
+
+    def test_pipenv_manifest_and_lockfile(self):
+        self.write('Pipfile', '[packages]\nrequests = "*"\n')
+        report = self.scan()
+        self.assertNotIn('stack-unknown', self.codes(report))
+        self.assertIn('pipenv-lock-missing', self.codes(report))
+
+        self.write('Pipfile.lock', '{"default": {}}')
+        with patch('setupdoctor.cli.shutil.which', side_effect=lambda name: '/usr/bin/pipenv' if name == 'pipenv' else None):
+            report = self.scan()
+        codes = self.codes(report)
+        self.assertNotIn('stack-unknown', codes)
+        self.assertNotIn('pipenv-lock-missing', codes)
+        self.assertIn('pipenv-lock-present', codes)
+        pipenv = [f for f in report['findings'] if f['evidence'] in ('Pipfile', 'Pipfile.lock') and f['code'] in ('tool-present', 'tool-missing')]
+        self.assertTrue(any(f['code'] == 'tool-present' and 'pipenv' in f['message'] for f in pipenv))
+
+        with patch('setupdoctor.cli.shutil.which', return_value=None):
+            report = self.scan()
+        self.assertTrue(any(f['code'] == 'tool-missing' and 'pipenv' in f['message'] for f in report['findings']))
+
+    def test_pipenv_lockfile_only_is_a_python_stack(self):
+        self.write('Pipfile.lock', '{}')
+        report = self.scan()
+        self.assertNotIn('stack-unknown', self.codes(report))
+        self.assertIn('pipenv-lock-present', self.codes(report))
+
+    def test_pipenv_workspace_member_is_discovered(self):
+        self.write('apps/api/Pipfile', '[packages]\n')
+        self.write('apps/api/Pipfile.lock', '{}')
+        report = scan_workspace(self.root)
+        projects = {p['project']: p for p in report['projects']}
+        self.assertIn('apps/api', projects)
+        codes = {f['code'] for f in projects['apps/api']['findings']}
+        self.assertNotIn('stack-unknown', codes)
+        self.assertIn('pipenv-lock-present', codes)
+
+    def test_existing_python_lockfiles_still_checked(self):
+        self.write('pyproject.toml', '[project]\nname = "demo"\n')
+        self.write('poetry.lock', '')
+        report = self.scan()
+        self.assertTrue(any(f['evidence'] == 'poetry.lock' for f in report['findings']))
+        self.assertNotIn('pipenv-lock-present', self.codes(report))
 
 if __name__ == '__main__':
     unittest.main()

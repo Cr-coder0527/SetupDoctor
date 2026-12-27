@@ -7,7 +7,7 @@
 A dependency-free, local-first preflight CLI for Python, Node.js and monorepo checkouts. Diagnose missing tools, incompatible Python versions, package-manager/lockfile mismatches, missing or circular local requirements includes and undocumented environment variables — without installing anything or executing the project.
 
 ```text
-SetupDoctor | local, read-only | Python + Node
+SetupDoctor 0.3.0 | local, read-only | Python + Node
 No project commands executed. Environment names only.
 
 [ERROR  ] Declared package manager conflicts with lockfile format.
@@ -43,13 +43,15 @@ python -m setupdoctor /path/to/monorepo --workspace
 
 Optional local install: `python -m pip install .`, then use `setupdoctor PATH`.
 
+Use `python -m setupdoctor --version` (or `setupdoctor --version` after installation) to identify the tool version without scanning a project. JSON reports include the SetupDoctor package version and Python interpreter version in both single-project and workspace modes.
+
 The scanner makes no network requests, uses no telemetry, and does not run project commands. Cloning and installing SetupDoctor itself are separate setup operations.
 
 ## What it checks
 
 | Checkout | Evidence SetupDoctor inspects |
 | --- | --- |
-| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; nested requirements/constraint includes (missing paths and cycles); declared console entry points |
+| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; Pipenv `Pipfile` and `Pipfile.lock`; nested requirements/constraint includes (missing paths and cycles); declared console entry points |
 | Node.js | `package.json`, npm/pnpm/Yarn/Bun lockfiles and declared manager; runtime discoverability on PATH; version declarations; dev/start/build/test script names |
 | Monorepo | Nested Python and Node projects; recognized workspace membership; inherited root lockfiles; conflicting package managers |
 | Environment | Names in local `.env` files, example files, inherited environment and static source references. No secret values are reported. |
@@ -72,28 +74,33 @@ For npm/Yarn/Bun-style `package.json` declarations, simple single-segment globs 
 
 Starting at each project's `requirements.txt`, SetupDoctor follows simple local
 `-r` / `--requirement` and `-c` / `--constraint` paths (including long-option
-`=path` syntax). Each path is relative to the file containing it. Nested
-missing files and circular includes produce errors with file-and-line evidence;
-shared files are scanned once. Workspace mode permits references within the
-selected workspace root.
+`=path` syntax). Simple single- or double-quoted filenames may contain literal
+spaces, for example `-r "dev requirements.txt"`. Each path is relative to the
+file containing it. Nested missing files and circular includes produce errors
+with file-and-line evidence; shared files are scanned once. Workspace mode
+permits references within the selected workspace root.
 
 Traversal is limited to 100 files, 10 nested levels and the existing 512 KiB
-file limit per file. URLs, quoted/complex paths and symlinked targets are not
+file limit per file. URLs, complex paths and symlinked targets are not
 read; the report identifies these as unverified instead of exposing include
 contents or trying to download them. Absolute paths and paths outside the
 selected checkout are unsupported.
 
 ## Exit codes and testing
 
-- **0:** No detected errors. Warnings may still exist.
-- **1:** A concrete detected blocker exists, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch, missing requirements include or include cycle.
+By default only errors fail a scan. To also fail on warnings, use
+`setupdoctor . --workspace --json --fail-on warning`. This changes only
+the exit status, so the same threshold works with text and JSON reports.
+
+- **0:** No findings at or above the selected threshold.
+- **1:** A warning with `--fail-on warning`, or a concrete detected blocker, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch, missing requirements include or include cycle.
 - **2:** CLI argument error.
 
 ```sh
 python -m unittest discover -s tests -v
 ```
 
-Verified locally on Python 3.12.16: 19 unit tests passed. Both bundled examples are intentionally broken and exit 1. The test suite includes regression checks for secret-value suppression, no execution of project code, symlink exclusions, workspace discovery, manifest/lockfile mismatches and recursive requirements checks.
+The suite runs on Python 3.11, 3.12 and 3.13 in CI. Both bundled examples are intentionally broken and exit 1. The test suite includes regression checks for secret-value suppression, no execution of project code, symlink exclusions, workspace discovery, manifest/lockfile mismatches and recursive requirements checks.
 
 ## Safety and limitations
 
