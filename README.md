@@ -1,46 +1,94 @@
-# SetupDoctor v0.2.0
+# SetupDoctor
 
-A local checkout preflight that answers: **what should I check before trying to start this project on a fresh machine?**
+**Find common setup blockers before you run someone else's code.**
 
-No telemetry, no network requests, no dependencies beyond Python 3.11+, no execution of scanned project code.
+A dependency-free, local-first preflight CLI for Python, Node.js and monorepo checkouts. Diagnose missing tools, incompatible Python versions, package-manager/lockfile mismatches, missing requirements files and undocumented environment variables — without installing anything or executing the project.
 
-## Run it
+```text
+SetupDoctor | local, read-only | Python + Node
+No project commands executed. Environment names only.
 
-From this folder:
+[ERROR  ] Declared package manager conflicts with lockfile format.
+          Evidence: package.json:packageManager; package-lock.json
+          Next: Verify which manager is intended; align manifest and lockfile before installing.
+[ERROR  ] Current SetupDoctor Python does not satisfy a supported version constraint.
+          Evidence: pyproject.toml:project.requires-python
+[ERROR  ] Included requirements file is missing or outside checkout.
+          Evidence: requirements.txt:1
 
-```sh
-python -m setupdoctor examples/broken-app
-python -m setupdoctor examples/broken-app --json
-python -m setupdoctor examples/monorepo --workspace
-python -m setupdoctor examples/monorepo --workspace --json
-python -m unittest discover -s tests -v
+Summary: 3 error, 3 warning, 5 info
 ```
 
-For another checkout, substitute its path. Optional local installation: `python -m pip install .`, then use `setupdoctor PATH`.
+*Excerpt from the included intentionally broken fixture, run on Python 3.12.16. Counts may vary with your environment.*
 
-### New in v0.2: workspace mode
+## Quick start
 
-`--workspace` discovers manifest directories up to four levels below the selected root, with at most 1,000 directories and 40 nested projects. Each project gets a separate evidence report; a parent scan skips discovered nested project source to avoid duplicate findings. The exit code covers all discovered projects.
+Python 3.11+ is required. No third-party Python packages are required.
 
-For npm/Yarn/Bun-style `package.json` workspace declarations, simple single-segment globs such as `apps/*` or exact paths are recognized; if one root lockfile exists, matching members report it as inherited rather than missing. An explicit different member package manager is an error. Relative requirements include paths may point to another file within the workspace. `pnpm-workspace.yaml` is detected, but advanced YAML, recursive globs, negation and custom layouts are not interpreted; scan those app roots directly or inspect membership manually. Root `.env` values are never assumed inherited by children.
+```sh
+git clone https://github.com/DoneitP1/SetupDoctor.git
+cd SetupDoctor
+python -m setupdoctor examples/broken-app
+```
 
-Exit 0 means no detected errors; warnings may still exist. Exit 1 means a concrete detected blocker exists, such as an invalid manifest, incompatible supported Python version, missing tool, conflicting package manager, or missing requirements include. Exit 2 indicates CLI argument errors.
+To inspect an existing checkout:
+
+```sh
+python -m setupdoctor /path/to/project
+python -m setupdoctor /path/to/project --json
+python -m setupdoctor /path/to/monorepo --workspace
+```
+
+Optional local install: `python -m pip install .`, then use `setupdoctor PATH`.
+
+The scanner makes no network requests, uses no telemetry, and does not run project commands. Cloning and installing SetupDoctor itself are separate setup operations.
 
 ## What it checks
 
-- JSON/TOML root manifests; Python and Node runtime availability on PATH, with Python's simple numeric requires-python comparisons.
-- Node package manager declaration against npm/pnpm/yarn/bun lockfile format; Python lockfiles and Docker availability.
-- Root requirements includes and standard development entry-point declarations.
-- Local .env **names only**, example names, inherited environment names, and static source references. It does not print secret values or include raw source snippets.
-- A local terminal or JSON report with evidence locations, remediation ideas and explicit unknowns.
+| Checkout | Evidence SetupDoctor inspects |
+| --- | --- |
+| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`; supported Python version constraints; uv/Poetry lockfiles; missing requirements includes; declared console entry points |
+| Node.js | `package.json`, npm/pnpm/Yarn/Bun lockfiles and declared manager; runtime discoverability on PATH; version declarations; dev/start/build/test script names |
+| Monorepo | Nested Python and Node projects; recognized workspace membership; inherited root lockfiles; conflicting package managers |
+| Environment | Names in local `.env` files, example files, inherited environment and static source references. No secret values are reported. |
+| General | Docker availability on PATH when a Dockerfile or Compose file is detected; manifest syntax; evidence locations; suggested next steps |
+
+## Monorepo mode
+
+```sh
+python -m setupdoctor examples/monorepo --workspace
+python -m setupdoctor examples/monorepo --workspace --json
+```
+
+This fixture has a Python API under `apps/api` and a Node frontend under `apps/web`. On Python 3.12.16, the report identified an incompatible Python constraint and an undocumented environment key, while correctly recognizing the frontend's inherited npm lockfile.
+
+Workspace mode discovers manifest directories up to four levels below the selected root, with at most 1,000 directories and 40 nested projects. Each gets a separate report; a parent scan skips discovered nested project source to avoid duplicate findings.
+
+For npm/Yarn/Bun-style `package.json` declarations, simple single-segment globs such as `apps/*` and exact paths are recognized. If one root lockfile exists, matching members report it as inherited. An explicit conflicting member manager is an error. Relative requirements includes may point to another file within the workspace. `pnpm-workspace.yaml` is detected, but advanced YAML, recursive globs, negation and custom layouts are not interpreted; scan those app roots directly or inspect membership manually. Root `.env` values are never assumed inherited by children.
+
+## Exit codes and testing
+
+- **0:** No detected errors. Warnings may still exist.
+- **1:** A concrete detected blocker exists, such as an invalid manifest, incompatible supported Python version, missing tool, manager mismatch or missing requirements include.
+- **2:** CLI argument error.
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+Verified locally on Python 3.12.16: 13 unit tests passed. Both bundled examples are intentionally broken and exit 1. The test suite includes regression checks for secret-value suppression, no execution of project code, symlink exclusions, workspace discovery and manifest/lockfile mismatches.
 
 ## Safety and limitations
 
-Nothing in the inspected repository is executed. The scanner has no default subprocess calls, no package installs, no automatic edits, no network and no secret value validation. PATH checks only confirm discoverability, not executable authenticity. Node pin checking is manual; Python uses SetupDoctor's own interpreter and evaluates a conservative numeric subset of PEP 440. It does not install or validate dependency resolution, run service health checks, interpret complex shell commands or guarantee setup success.
+Nothing in the inspected repository is executed. The scanner has no default subprocess calls, package installs, automatic edits, network access or secret-value validation. PATH checks confirm discoverability, not executable authenticity.
 
-The default mode inspects top-level Node/Python manifests; workspace mode does the same for each discovered project. Each project scans no more than 400 source files of at most 512 KiB each. Symlinked files/directories and typical dependency/cache directories are skipped. Dynamic environment access, framework-specific env loading, comments and optional variables can cause incomplete or conservative warnings. Missing example variables are warnings, not proven runtime blockers. Use direct single-app mode when a workspace layout is outside the discovery bounds.
+Node version checking is manual. Python uses SetupDoctor's own interpreter and evaluates a conservative numeric subset of PEP 440. It does not install or validate dependency resolution, test service connectivity, interpret complex shell commands or guarantee setup success.
 
-Both synthetic example projects are intentionally broken; exit 1 is expected. Use the documented --json option to generate a report; local tool availability may produce different counts.
+Each project scans up to 400 source files of at most 512 KiB each. Symlinked files/directories and common dependency/cache directories are skipped. Dynamic environment access, framework-specific loading, comments and optional variables can cause incomplete or conservative warnings. Missing example variables are warnings, not proven runtime blockers. The scanner reads recognized local configuration to extract names, but does not report values; review a report before sharing it since names and paths may themselves be sensitive.
+
+## Contributing
+
+Found a missed setup blocker or false positive? Open an issue with a **small synthetic fixture**, expected report and actual report (remove secrets first). For a fix, include a regression test. New stack support and further workspace handling are welcome.
 
 ## License
 
