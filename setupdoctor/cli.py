@@ -10,6 +10,8 @@ import stat
 import sys
 import tomllib
 
+from . import __version__
+
 MAX_FILE = 512 * 1024
 MAX_FILES = 400
 MAX_PROJECTS = 40
@@ -386,6 +388,7 @@ class Scan:
         self.environment()
         return {
             'schema_version': 2,
+            'setupdoctor_version': __version__,
             'scan_mode': 'read-only; no project commands executed',
             'scope': 'root manifests; bounded recursive static env reference scan',
             'python_version': '.'.join(map(str, sys.version_info[:3])),
@@ -476,7 +479,9 @@ def scan_workspace(root):
             'pnpm-workspace.yaml', 'Review membership and the shared root lockfile manually.')))
     summary = {s: sum(p['summary'][s] for p in projects)
                + sum(f['severity'] == s for f in findings) for s in ('error','warning','info')}
-    return {'schema_version': 2, 'scan_mode': 'read-only; no project commands executed',
+    return {'schema_version': 2, 'setupdoctor_version': __version__,
+            'python_version': '.'.join(map(str, sys.version_info[:3])),
+            'scan_mode': 'read-only; no project commands executed',
             'scope': 'bounded workspace manifest discovery; per-project source scans',
             'projects': projects, 'workspace_findings': findings,
             'summary': summary, 'discovery_capped': capped}
@@ -500,6 +505,8 @@ def compare_python(spec):
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Read-only local checkout setup diagnostics')
     parser.add_argument('path', nargs='?', default='.', help='project root to inspect')
+    parser.add_argument('--version', action='version', version=f'SetupDoctor {__version__}',
+                        help='show SetupDoctor version and exit without scanning')
     parser.add_argument('--json', action='store_true', help='machine-readable report')
     parser.add_argument('--workspace', action='store_true', help='discover nested Python and Node packages')
     parser.add_argument('--fail-on', choices=('error', 'warning'), default='error',
@@ -512,7 +519,7 @@ def main(argv=None):
     if args.json:
         print(json.dumps(report, indent=2))
     else:
-        print('SetupDoctor | local, read-only | Python + Node')
+        print(f'SetupDoctor {__version__} | local, read-only | Python + Node')
         print('No project commands executed. Environment names only.\n')
         groups = [(p['project'], p['findings']) for p in report['projects']] if args.workspace else [('.', report['findings'])]
         if args.workspace and report['workspace_findings']:
