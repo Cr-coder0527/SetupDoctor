@@ -186,6 +186,41 @@ class TestSetupDoctor(unittest.TestCase):
         self.write('package.json', '{"main":"dist/index.js"}')
         self.assertIn('node-main-unresolved', self.codes(self.scan()))
 
+    def test_node_main_file_and_directory_forms(self):
+        for entry, target in (('./app.cjs', 'app.cjs'), ('bin/run', 'bin/run'),
+                              ('src/app', 'src/app.js'), ('data', 'data.json'),
+                              ('addon', 'addon.node'), ('lib', 'lib/index.js'),
+                              ('config/', 'config/index.json'), ('.', 'index.node')):
+            with self.subTest(entry=entry):
+                self.write('package.json', json.dumps({'main': entry}))
+                self.write(target, '')
+                self.assertNotIn('node-main-unresolved', self.codes(self.scan()))
+
+    def test_node_main_stays_in_package(self):
+        self.write('outside.js', '')
+        self.write('pkg/index.js', '')
+        self.write('pkg/src/unrelated.js', '')
+        for entry in ('../outside', 'missing', 'src'):
+            with self.subTest(entry=entry):
+                self.write('pkg/package.json', json.dumps({'main': entry}))
+                self.assertIn('node-main-unresolved', self.codes(Scan(self.root / 'pkg').result()))
+
+    def test_node_main_skips_symlinks(self):
+        self.write('real/index.js', '')
+        (self.root / 'lib').mkdir()
+        try:
+            (self.root / 'linked').symlink_to(self.root / 'real', target_is_directory=True)
+            (self.root / 'app.js').symlink_to(self.root / 'real/index.js')
+            (self.root / 'lib/index.js').symlink_to(self.root / 'real/index.js')
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) != 1314:
+                raise
+            self.skipTest('Windows symlink privilege unavailable')
+        for entry in ('linked', 'linked/index.js', 'app', 'app.js', 'lib'):
+            with self.subTest(entry=entry):
+                self.write('package.json', json.dumps({'main': entry}))
+                self.assertIn('node-main-unresolved', self.codes(self.scan()))
+
     def test_workspace_detects_members_and_deduplicates_source(self):
         self.write('package.json', '{"workspaces":["apps/*"]}')
         self.write('package-lock.json', '{}')
