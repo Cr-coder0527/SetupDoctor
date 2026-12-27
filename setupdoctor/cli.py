@@ -433,22 +433,31 @@ def discover_projects(root):
     return projects, capped
 
 def _workspace_patterns(root):
-    """Read simple npm/Yarn/Bun workspace globs from JSON, no arbitrary evaluation."""
+    """Read simple npm/Yarn/Bun workspace globs from JSON, no arbitrary evaluation.
+
+    Returns the supported patterns and whether the declaration also holds entries discovery
+    cannot apply, such as recursive or negated globs. Those entries are dropped, not echoed."""
     scan = Scan(root)
     if not scan.exists('package.json'):
-        return ()
+        return (), False
     manifest = scan.manifest('package.json', json.loads)
     if manifest is None:
-        return ()
+        return (), False
     config = manifest.get('workspaces', [])
     if isinstance(config, dict):
         config = config.get('packages', [])
     if not isinstance(config, list):
-        return ()
-    return tuple(p for p in config if isinstance(p, str)
-                 and re.fullmatch(r'[A-Za-z0-9_./*?-]{1,160}', p)
-                 and not p.startswith('/') and '..' not in p.split('/')
-                 and '**' not in p and not p.startswith('.'))
+        return (), config != []
+    supported = []
+    unverified = False
+    for pattern in config:
+        if (isinstance(pattern, str) and re.fullmatch(r'[A-Za-z0-9_./*?-]{1,160}', pattern)
+                and not pattern.startswith('/') and '..' not in pattern.split('/')
+                and '**' not in pattern and not pattern.startswith('.')):
+            supported.append(pattern)
+        else:
+            unverified = True
+    return tuple(supported), unverified
 
 def _declared_member(relative, patterns):
     """Match supported simple workspace globs, one path segment at a time."""
@@ -461,7 +470,7 @@ def _declared_member(relative, patterns):
 def scan_workspace(root):
     root = root.resolve()
     members, capped = discover_projects(root)
-    patterns = _workspace_patterns(root)
+    patterns, patterns_unverified = _workspace_patterns(root)
     manager_locks = [name for name in PINS if (root/name).is_file()
                      and not (root/name).is_symlink()]
     # npm/Yarn/Bun JSON workspaces only. pnpm YAML is detected but not parsed.
@@ -486,6 +495,11 @@ def scan_workspace(root):
         findings.append(asdict(Finding('info', 'workspace-pnpm-unparsed',
             'pnpm workspace declaration detected; YAML patterns were not parsed.',
             'pnpm-workspace.yaml', 'Review membership and the shared root lockfile manually.')))
+    if patterns_unverified:
+        findings.append(asdict(Finding('warning', 'workspace-patterns-unsupported',
+            'Some Node workspace patterns are not supported; the members they name were not verified.',
+            'package.json:workspaces',
+            'Scan the affected application directories directly, or use simple globs such as apps/*.')))
     summary = {s: sum(p['summary'][s] for p in projects)
                + sum(f['severity'] == s for f in findings) for s in ('error','warning','info')}
     return {'schema_version': 2, 'setupdoctor_version': __version__,
